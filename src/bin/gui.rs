@@ -1,0 +1,595 @@
+// Copyright 2025 ecki
+// SPDX-License-Identifier: Apache-2.0
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::{Path, PathBuf};
+
+use iced::widget::{button, column, container, horizontal_space, image, row, scrollable, text, text_input};
+use iced::{event, window, Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
+use qr_data_exchange::{collector::Collector, multi_part, service, DEFAULT_MAX_QR_BYTES};
+use rfd::AsyncFileDialog;
+use tracing_subscriber::{filter::Targets, prelude::*};
+
+const MAIN_SIZE: Size = Size::new(700.0, 420.0);
+const RESULT_SIZE: Size = Size::new(700.0, 880.0);
+
+fn main() -> iced::Result {
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(Targets::new().with_target("qr_data_exchange", tracing::Level::INFO))
+        .init();
+    iced::application("QR Data Exchange", App::update, App::view)
+        .theme(|_| Theme::Light)
+        .window_size(MAIN_SIZE)
+        .subscription(App::subscription)
+        .run()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Generate,
+    Read,
+}
+
+#[derive(Debug, Clone)]
+struct QrPart {
+    text: String,
+    image: image::Handle,
+}
+
+#[derive(Debug, Clone)]
+struct DecryptedPart {
+    text: String,
+    number: u32,
+    total: u32,
+}
+
+/// Successfully decrypted parts plus the errors of all others.
+type LoadResult = (Vec<DecryptedPart>, Vec<String>);
+
+#[derive(Debug, Clone)]
+enum Message {
+    TabSelected(Tab),
+    FileHovered,
+    FileDropped(PathBuf),
+
+    GeneratePassword(String),
+    BrowseFiles,
+    BrowseFolder,
+    InputSelected(Option<Vec<PathBuf>>),
+    Generate,
+    Generated(Result<Vec<QrPart>, String>),
+
+    ShowPart(usize),
+    SaveCurrent,
+    SaveAll,
+    Saved(Option<Result<String, String>>),
+    CloseResult,
+
+    ReadPassword(String),
+    TextChanged(String),
+    AddText,
+    AddFiles,
+    PartFilesSelected(Option<Vec<PathBuf>>),
+    PartsLoaded(LoadResult),
+    ClearParts,
+    Decrypt,
+    OutputSelected(Option<PathBuf>),
+    Decrypted(Result<String, String>),
+}
+
+#[derive(Default)]
+struct App {
+    tab: Tab,
+    busy: bool,
+    /// Outcome of the last action: message or error.
+    status: Option<Result<String, String>>,
+    /// Dropped files arrive one by one; the first one replaces the old selection.
+    new_drop: bool,
+
+    generate_password: String,
+    selected: Vec<PathBuf>,
+    result: Vec<QrPart>,
+    current: usize,
+
+    read_password: String,
+    text: String,
+    parts: Collector,
+    /// Files that were dropped while others were still being loaded.
+    waiting: Vec<PathBuf>,
+}
+
+impl App {
+    fn subscription(&self) -> Subscription<Message> {
+        event::listen_with(|event, _, _| match event {
+            iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
+            iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+            _ => None,
+        })
+    }
+
+    fn fail(&mut self, message: &str) -> Task<Message> {
+        self.status = Some(Err(message.to_owned()));
+        Task::none()
+    }
+
+    /// Runs a slow function in the background while the controls are disabled.
+    fn run<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl Fn(T) -> Message + Send + 'static,
+    ) -> Task<Message> {
+        self.busy = true;
+        self.status = None;
+        Task::perform(
+            async { tokio::task::spawn_blocking(work).await.expect("background task panicked") },
+            done,
+        )
+    }
+
+    fn load_files(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
+        if self.read_password.is_empty() {
+            return self.fail("Please enter a password.");
+        }
+        let password = self.read_password.clone();
+        self.run(move || load_files(&paths, &password), Message::PartsLoaded)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::TabSelected(tab) => {
+                self.tab = tab;
+                self.status = None;
+            }
+            Message::FileHovered => self.new_drop = true,
+            Message::FileDropped(path) => {
+                let first = std::mem::take(&mut self.new_drop);
+                if self.tab == Tab::Read {
+                    if self.busy {
+                        self.waiting.push(path);
+                    } else {
+                        return self.load_files(vec![path]);
+                    }
+                } else if self.result.is_empty() && !self.busy {
+                    if first {
+                        self.selected.clear();
+                    }
+                    self.selected.push(path);
+                }
+            }
+
+            Message::GeneratePassword(password) => self.generate_password = password,
+            Message::BrowseFiles => {
+                return Task::perform(AsyncFileDialog::new().pick_files(), |files| {
+                    Message::InputSelected(files.map(to_paths))
+                });
+            }
+            Message::BrowseFolder => {
+                return Task::perform(AsyncFileDialog::new().pick_folder(), |folder| {
+                    Message::InputSelected(folder.map(|f| vec![f.path().to_owned()]))
+                });
+            }
+            Message::InputSelected(paths) => {
+                if let Some(paths) = paths {
+                    self.selected = paths;
+                }
+            }
+            Message::Generate => {
+                if self.generate_password.is_empty() {
+                    return self.fail("Please enter a password.");
+                }
+                if self.selected.is_empty() {
+                    return self.fail("Please select file(s) or a folder.");
+                }
+                let (paths, password) = (self.selected.clone(), self.generate_password.clone());
+                return self.run(move || generate(&paths, &password), Message::Generated);
+            }
+            Message::Generated(result) => {
+                self.busy = false;
+                match result {
+                    Ok(parts) => {
+                        self.result = parts;
+                        self.current = 0;
+                        return resize(RESULT_SIZE);
+                    }
+                    Err(e) => return self.fail(&e),
+                }
+            }
+
+            Message::ShowPart(index) => self.current = index,
+            Message::SaveCurrent => {
+                let text = self.result[self.current].text.clone();
+                let name = format!("qr_part_{}_of_{}.png", self.current + 1, self.result.len());
+                return Task::perform(
+                    async move {
+                        let file = AsyncFileDialog::new()
+                            .set_file_name(name)
+                            .add_filter("PNG files", &["png"])
+                            .add_filter("SVG files", &["svg"])
+                            .save_file()
+                            .await?;
+                        let mut path = file.path().to_owned();
+                        if path.extension().is_none() {
+                            path.set_extension("png");
+                        }
+                        Some(
+                            service::save(&text, &path)
+                                .map(|()| format!("QR code saved: {}", path.display()))
+                                .map_err(|e| e.to_string()),
+                        )
+                    },
+                    Message::Saved,
+                );
+            }
+            Message::SaveAll => {
+                let texts: Vec<String> = self.result.iter().map(|part| part.text.clone()).collect();
+                return Task::perform(
+                    async move {
+                        let dialog = AsyncFileDialog::new().set_title("Select folder for QR codes");
+                        let folder = dialog.pick_folder().await?;
+                        Some(save_all(&texts, folder.path()))
+                    },
+                    Message::Saved,
+                );
+            }
+            Message::Saved(outcome) => {
+                if outcome.is_some() {
+                    self.status = outcome;
+                }
+            }
+            Message::CloseResult => {
+                self.result.clear();
+                self.status = None;
+                return resize(MAIN_SIZE);
+            }
+
+            Message::ReadPassword(password) => self.read_password = password,
+            Message::TextChanged(text) => self.text = text,
+            Message::AddText => {
+                let texts = multi_part::split_texts(&self.text);
+                if texts.is_empty() || self.busy {
+                    return Task::none();
+                }
+                if self.read_password.is_empty() {
+                    return self.fail("Please enter a password.");
+                }
+                self.text.clear();
+                let password = self.read_password.clone();
+                return self.run(move || decrypt_parts(texts, &password), Message::PartsLoaded);
+            }
+            Message::AddFiles => {
+                let dialog = AsyncFileDialog::new()
+                    .add_filter(
+                        "QR code files",
+                        &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "txt"],
+                    )
+                    .add_filter("All files", &["*"]);
+                return Task::perform(dialog.pick_files(), |files| {
+                    Message::PartFilesSelected(files.map(to_paths))
+                });
+            }
+            Message::PartFilesSelected(Some(paths)) if self.busy => self.waiting.extend(paths),
+            Message::PartFilesSelected(Some(paths)) => return self.load_files(paths),
+            Message::PartFilesSelected(None) => {}
+            Message::PartsLoaded((parts, mut errors)) => {
+                self.busy = false;
+                for part in parts {
+                    if let Err(e) = self.parts.add(part.number, part.total, part.text) {
+                        errors.push(e);
+                    }
+                }
+                // Keep errors of a drop that is loaded in several rounds.
+                if !errors.is_empty() {
+                    self.status = Some(Err(errors.join("\n")));
+                }
+                if !self.waiting.is_empty() {
+                    let previous = self.status.take();
+                    let paths = std::mem::take(&mut self.waiting);
+                    let task = self.load_files(paths);
+                    self.status = previous.or(self.status.take());
+                    return task;
+                }
+            }
+            Message::ClearParts => {
+                self.parts = Collector::default();
+                self.status = None;
+            }
+            Message::Decrypt => {
+                let dialog = AsyncFileDialog::new().set_title("Select output folder");
+                return Task::perform(dialog.pick_folder(), |folder| {
+                    Message::OutputSelected(folder.map(|f| f.path().to_owned()))
+                });
+            }
+            Message::OutputSelected(Some(dir)) if !self.busy => {
+                let (texts, password) = (self.parts.texts(), self.read_password.clone());
+                return self.run(move || extract(&texts, &password, &dir), Message::Decrypted);
+            }
+            Message::OutputSelected(_) => {}
+            Message::Decrypted(outcome) => {
+                self.busy = false;
+                self.status = Some(outcome);
+            }
+        }
+        Task::none()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let mut content = column![].spacing(15).padding(15);
+        if self.result.is_empty() {
+            let tab = |label, tab| {
+                button(label)
+                    .style(if self.tab == tab { button::primary } else { button::secondary })
+                    .on_press_maybe(self.when_idle(Message::TabSelected(tab)))
+            };
+            content = content
+                .push(row![tab("QR erstellen", Tab::Generate), tab("QR einlesen", Tab::Read)].spacing(5))
+                .push(match self.tab {
+                    Tab::Generate => self.generate_view(),
+                    Tab::Read => self.read_view(),
+                });
+        } else {
+            content = content.push(self.result_view());
+        }
+
+        if self.busy {
+            content = content.push(text("Processing..."));
+        }
+        if let Some(status) = &self.status {
+            let (message, style): (_, fn(&Theme) -> text::Style) = match status {
+                Ok(message) => (message, text::success),
+                Err(message) => (message, text::danger),
+            };
+            content = content.push(scrollable(text(message).style(style).width(Length::Fill)));
+        }
+        content.into()
+    }
+
+    fn when_idle(&self, message: Message) -> Option<Message> {
+        (!self.busy).then_some(message)
+    }
+
+    fn generate_view(&self) -> Element<'_, Message> {
+        let selection = match self.selected.as_slice() {
+            [] => "(nothing selected)".to_owned(),
+            [path] => path.display().to_string(),
+            paths => format!("{} items selected", paths.len()),
+        };
+        column![
+            labeled("Password:", password_input(&self.generate_password, Message::GeneratePassword)),
+            labeled("Files/Folder:", text(selection).width(Length::Fill)),
+            labeled(
+                "",
+                row![
+                    button("Browse Files").on_press_maybe(self.when_idle(Message::BrowseFiles)),
+                    button("Browse Folder").on_press_maybe(self.when_idle(Message::BrowseFolder)),
+                ]
+                .spacing(10)
+            ),
+            labeled("", text("...or drag & drop files/folders onto this window").style(text::secondary)),
+            row![
+                horizontal_space(),
+                button("Generate QR").on_press_maybe(self.when_idle(Message::Generate)),
+            ],
+        ]
+        .spacing(12)
+        .into()
+    }
+
+    fn result_view(&self) -> Element<'_, Message> {
+        let total = self.result.len();
+        let part = &self.result[self.current];
+        let previous = self.current.checked_sub(1).map(Message::ShowPart);
+        let next = (self.current + 1 < total).then_some(Message::ShowPart(self.current + 1));
+        // The QR text is base64, so it can be cut at any byte.
+        let preview = match part.text.get(..50) {
+            Some(start) => format!("QR text: {start}..."),
+            None => format!("QR text: {}", part.text),
+        };
+        column![
+            text(format!("{total} QR code(s) generated")).size(18),
+            row![
+                button("< Previous").on_press_maybe(previous),
+                text(format!("Part {}/{total}", self.current + 1)),
+                button("Next >").on_press_maybe(next),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            container(
+                image(part.image.clone())
+                    .content_fit(ContentFit::Contain)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+            )
+            .center(Length::Fill),
+            text(preview).size(13),
+            row![
+                button("Save All").on_press(Message::SaveAll),
+                button("Save Current").on_press(Message::SaveCurrent),
+                button("Close").style(button::secondary).on_press(Message::CloseResult),
+            ]
+            .spacing(10),
+        ]
+        .spacing(10)
+        .align_x(Alignment::Center)
+        .into()
+    }
+
+    fn read_view(&self) -> Element<'_, Message> {
+        let ready = self.parts.is_complete() && !self.busy;
+        column![
+            labeled("Password:", password_input(&self.read_password, Message::ReadPassword)),
+            labeled(
+                "Text to add:",
+                row![
+                    text_input("", &self.text)
+                        .on_input(Message::TextChanged)
+                        .on_submit(Message::AddText),
+                    button("Add").on_press_maybe(self.when_idle(Message::AddText)),
+                ]
+                .spacing(10)
+            ),
+            labeled(
+                "Loaded parts:",
+                row![
+                    button("Add QR Code File(s)").on_press_maybe(self.when_idle(Message::AddFiles)),
+                    text(self.parts.status()),
+                    button("Clear List")
+                        .style(button::secondary)
+                        .on_press_maybe(self.when_idle(Message::ClearParts)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+            ),
+            labeled("", text("...or drag & drop QR image/text files onto this window").style(text::secondary)),
+            row![
+                horizontal_space(),
+                button("Decrypt and Extract to Folder").on_press_maybe(ready.then_some(Message::Decrypt)),
+            ],
+        ]
+        .spacing(12)
+        .into()
+    }
+}
+
+fn labeled<'a>(label: &'a str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    row![text(label).width(110), content.into()]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn password_input(value: &str, on_input: fn(String) -> Message) -> Element<'_, Message> {
+    text_input("", value).secure(true).on_input(on_input).width(280).into()
+}
+
+fn resize(size: Size) -> Task<Message> {
+    window::get_latest().and_then(move |id| window::resize(id, size))
+}
+
+fn to_paths(files: Vec<rfd::FileHandle>) -> Vec<PathBuf> {
+    files.iter().map(|file| file.path().to_owned()).collect()
+}
+
+fn generate(paths: &[PathBuf], password: &str) -> Result<Vec<QrPart>, String> {
+    multi_part::serialize_paths(paths, password, DEFAULT_MAX_QR_BYTES)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|text| {
+            let qr = service::render(&text).map_err(|e| e.to_string())?;
+            let (width, height) = qr.dimensions();
+            let rgba: Vec<u8> = qr.iter().flat_map(|&luma| [luma, luma, luma, 255]).collect();
+            Ok(QrPart { text, image: image::Handle::from_rgba(width, height, rgba) })
+        })
+        .collect()
+}
+
+fn save_all(texts: &[String], dir: &Path) -> Result<String, String> {
+    let total = texts.len();
+    for (i, text) in texts.iter().enumerate() {
+        let path = dir.join(format!("qr_part_{}_of_{total}.png", i + 1));
+        service::save(text, &path).map_err(|e| e.to_string())?;
+        let path = path.with_extension("txt");
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(format!("{total} QR codes saved to: {}", dir.display()))
+}
+
+fn decrypt_parts(texts: Vec<String>, password: &str) -> LoadResult {
+    let mut result = LoadResult::default();
+    for text in texts {
+        match multi_part::decrypt_part(&text, password) {
+            Ok(part) => result.0.push(DecryptedPart { text, number: part.number, total: part.total }),
+            Err(e) => result.1.push(e.to_string()),
+        }
+    }
+    result
+}
+
+fn load_files(paths: &[PathBuf], password: &str) -> LoadResult {
+    let mut result = LoadResult::default();
+    for path in paths {
+        let texts = if service::has_extension(path, "txt") {
+            std::fs::read_to_string(path)
+                .map(|content| multi_part::split_texts(&content))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        } else {
+            service::read(path)
+                .map(|text| vec![text])
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
+        match texts {
+            Ok(texts) => {
+                let (parts, errors) = decrypt_parts(texts, password);
+                result.0.extend(parts);
+                result.1.extend(errors.iter().map(|e| format!("{}: {e}", path.display())));
+            }
+            Err(e) => result.1.push(e),
+        }
+    }
+    result
+}
+
+fn extract(texts: &[String], password: &str, dir: &Path) -> Result<String, String> {
+    let files = service::decrypt_to_dir(texts, password, dir).map_err(|e| e.to_string())?;
+    let mut message = format!("{} file(s) extracted to: {}", files.len(), dir.display());
+    for file in files.iter().take(10) {
+        message += &format!("\n{}", file.display());
+    }
+    if files.len() > 10 {
+        message += &format!("\n... and {} more", files.len() - 10);
+    }
+    Ok(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWORD: &str = "test";
+
+    #[test]
+    fn generated_parts_can_be_saved_loaded_and_extracted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "content").unwrap();
+        let mut app = App { tab: Tab::Read, read_password: PASSWORD.into(), ..App::default() };
+
+        let texts: Vec<String> = generate(&[file], PASSWORD).unwrap().into_iter().map(|p| p.text).collect();
+        save_all(&texts, dir.path()).unwrap();
+
+        for name in ["qr_part_1_of_1.png", "qr_part_1_of_1.txt"] {
+            let loaded = load_files(&[dir.path().join(name)], PASSWORD);
+            let _ = app.update(Message::PartsLoaded(loaded));
+            assert!(app.status.is_none() && app.parts.is_complete());
+        }
+        let out = dir.path().join("out");
+        extract(&app.parts.texts(), PASSWORD, &out).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("a.txt")).unwrap(), "content");
+
+        let (parts, errors) = load_files(&[dir.path().join("qr_part_1_of_1.txt")], "wrong");
+        assert!(parts.is_empty() && errors.len() == 1);
+    }
+
+    #[test]
+    fn a_new_drop_replaces_the_selection() {
+        let mut app = App { selected: vec!["old".into()], ..App::default() };
+        for message in [
+            Message::FileHovered,
+            Message::FileHovered,
+            Message::FileDropped("a".into()),
+            Message::FileDropped("b".into()),
+        ] {
+            let _ = app.update(message);
+        }
+        assert_eq!(app.selected, [PathBuf::from("a"), PathBuf::from("b")]);
+    }
+
+    #[test]
+    fn missing_input_is_reported() {
+        let mut app = App::default();
+        let _ = app.update(Message::Generate);
+        assert!(matches!(app.status, Some(Err(_))) && !app.busy);
+    }
+}
