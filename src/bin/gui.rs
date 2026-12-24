@@ -12,6 +12,7 @@ use rfd::AsyncFileDialog;
 use tracing_subscriber::{filter::Targets, prelude::*};
 
 const MAIN_SIZE: Size = Size::new(700.0, 420.0);
+const MIN_SIZE: Size = Size::new(560.0, 380.0);
 const RESULT_SIZE: Size = Size::new(700.0, 880.0);
 
 fn main() -> iced::Result {
@@ -21,9 +22,24 @@ fn main() -> iced::Result {
         .init();
     iced::application("QR Data Exchange", App::update, App::view)
         .theme(|_| Theme::Light)
-        .window_size(MAIN_SIZE)
+        .window(window_settings())
         .subscription(App::subscription)
         .run()
+}
+
+fn window_settings() -> window::Settings {
+    window::Settings {
+        size: MAIN_SIZE,
+        min_size: Some(MIN_SIZE),
+        icon: window::icon::from_file_data(include_bytes!("../../packaging/icon-256.png"), None).ok(),
+        // Wayland has no window icons, the desktop finds it through the .desktop file of this name.
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "io.github.vaultecki.RustQRDataExchange".to_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

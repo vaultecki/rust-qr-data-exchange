@@ -1,5 +1,7 @@
 # QR Data Exchange (Rust)
 
+<img src="packaging/icon-256.png" alt="Logo" width="128">
+
 Transfers files via QR codes: the input is bundled into a tar archive, compressed with LZMA,
 encrypted, and encoded as one or more QR codes. Intended for offline transfer where no network
 connection is available or desired.
@@ -40,6 +42,14 @@ order. Once all parts are loaded, "Decrypt and Extract to Folder" restores the f
 
 Drag & drop is not available in native Wayland windows. Run the GUI through XWayland
 (`WAYLAND_DISPLAY= qr-data-exchange-gui`) if you need it.
+
+On Linux, install the menu entry and icon for the current user (needed for the window icon under
+Wayland; `qr-data-exchange-gui` must be in the `PATH`, e.g. through `cargo install --path .`):
+
+```bash
+install -Dm644 -t ~/.local/share/applications packaging/*.desktop
+install -Dm644 -t ~/.local/share/icons/hicolor/512x512/apps packaging/io.github.*.png
+```
 
 ## CLI
 
