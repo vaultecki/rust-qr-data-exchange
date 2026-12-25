@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  # Tries out the builds without publishing anything.
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "build.rs"
+      - "Cargo.toml"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-version:
+    name: Check version
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compare tag with the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml contains version $version"
+            exit 1
+          fi
+
+  build:
+    name: Build for ${{ matrix.name }}
+    needs: check-version
+    # The check is skipped without a tag, which would also skip this job.
+    if: ${{ !cancelled() && needs.check-version.result != 'failure' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Programs need at least the glibc of the system they were built on, so use an older one.
+          - name: Linux
+            os: ubuntu-latest
+            container: rust:1-bookworm
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Prepare Linux
+        if: matrix.name == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            python3 xvfb xauth x11-utils libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+
+      - name: Prepare macOS
+        if: matrix.name == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build and pack
+        run: packaging/package.sh
+
+      # The release job only runs if this succeeds, so broken programs aren't published.
+      - name: Try out the finished programs
+        timeout-minutes: 5
+        run: ${{ matrix.name == 'Linux' && 'xvfb-run -a' || '' }} packaging/smoke_test.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: artifacts/*

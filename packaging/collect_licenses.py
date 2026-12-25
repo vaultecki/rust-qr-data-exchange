@@ -45,6 +45,13 @@ COPIED = {
         "fax": "fax",
         "hexf-parse": "hexf-parse",
         "kamadak-exif": "kamadak-exif",
+        "malloc_buf": "malloc_buf",
+        # Their repositories have no license text either, so this is the one of their author's
+        # malloc_buf. They are under the same license.
+        "block": "malloc_buf",
+        "dispatch": "malloc_buf",
+        "objc-sys": "objc2",
+        "block2": "objc2",
     }.items()
 }
 
@@ -102,6 +109,8 @@ def license_texts(package: dict, directories: dict[str, Path]) -> list[str]:
         # All iced_* packages come from the repository of iced.
         if name.startswith("iced_"):
             files = [directories["iced"] / "LICENSE"]
+        elif name == "objc2" or name.startswith("objc2-"):
+            files = [ROOT / "packaging/licenses/objc2.txt"]
         elif name in COPIED:
             files = [COPIED[name]]
         elif "Apache-2.0" in package["license"] and is_allowed(package["license"]):

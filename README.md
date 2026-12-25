@@ -37,25 +37,41 @@ This is the Rust version of [PyQrDataExchange](https://github.com/vaultecki/py-q
 
 ## Installation
 
-There are no prebuilt downloads yet. You need [Rust](https://rustup.rs) 1.88 or newer and a C
-compiler. This installs the graphical app and the command line tool:
+### Downloads
+
+The [latest release](https://github.com/vaultecki/rust-qr-data-exchange/releases/latest) contains the
+graphical app and the command line tool, no Rust needed. Download the archive for your system and
+unpack it:
+
+- **Windows** (`windows-x86_64.zip`): start `qr-data-exchange-gui.exe`. If Windows warns about an unknown publisher, choose "More info", then "Run anyway".
+- **macOS 11 or newer** (`macos.zip`, for Apple Silicon and Intel): open "QR Data Exchange". The app isn't notarized by Apple, so macOS blocks it the first time. Allow it in System Settings under "Privacy & Security" with "Open Anyway".
+- **Linux** (`linux-x86_64.tar.gz`, needs glibc 2.36 as in Debian 12, Ubuntu 24.04 or newer): start `qr-data-exchange-gui`, or install both programs for the current user from the unpacked folder:
+
+  ```bash
+  install -Dm755 -t ~/.local/bin qr-data-exchange qr-data-exchange-gui
+  ```
+
+### With Rust
+
+You need [Rust](https://rustup.rs) 1.88 or newer and a C compiler. This installs the graphical app
+and the command line tool:
 
 ```bash
 git clone https://github.com/vaultecki/rust-qr-data-exchange
 cd rust-qr-data-exchange
-cargo install --path .
+cargo install --locked --path .
 ```
 
 Only the command line tool, with far fewer dependencies:
 
 ```bash
-cargo install --path . --no-default-features
+cargo install --locked --path . --no-default-features
 ```
 
 ### Menu entry on Linux
 
 Adds the app and its icon to the menu of the current user. Under Wayland, the window only has an
-icon with this entry:
+icon with this entry. Run this in the unpacked download or in the source folder:
 
 ```bash
 install -Dm644 -t ~/.local/share/applications packaging/*.desktop
@@ -131,10 +147,10 @@ The finished programs contain other software under its own licenses, mostly MIT,
 - The graphical app contains the font [Fira Sans](https://github.com/bBoxType/FiraSans) under the SIL Open Font License 1.1.
 - The graphical app for Linux contains code generated from a [KDE protocol description](https://invent.kde.org/libraries/plasma-wayland-protocols) (`blur.xml`) under the LGPL 2.1 or later, through the window library [winit](https://github.com/rust-windowing/winit).
 
-If you pass on a compiled program, include all license texts. This collects them for Linux:
+The downloads include all license texts in `THIRD-PARTY-LICENSES.txt`. If you pass on a program you compiled yourself, include them too. This collects them for Linux:
 
 ```bash
 python3 packaging/collect_licenses.py licenses.txt --filter-platform x86_64-unknown-linux-gnu
 ```
 
-For Windows, use `x86_64-pc-windows-msvc`; for the command line tool alone, add `--no-default-features`.
+For Windows, use `x86_64-pc-windows-msvc`, for macOS `aarch64-apple-darwin`; for the command line tool alone, add `--no-default-features`.
