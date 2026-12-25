@@ -29,7 +29,7 @@ mkdir -p "$folder"
 
 filters=()
 for target in "${targets[@]}"; do
-    cargo build --release --target "$target"
+    cargo build --locked --release --target "$target"
     filters+=(--filter-platform "$target")
 done
 "$python" packaging/collect_licenses.py "$folder/THIRD-PARTY-LICENSES.txt" "${filters[@]}"

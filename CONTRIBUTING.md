@@ -15,7 +15,7 @@ cargo clippy --all-targets
 
 ## Dependencies
 
-After adding or updating dependencies, check their licenses. The script fails if a license isn't permissive or its text is missing:
+`Cargo.lock` pins the versions that releases are built with; `cargo update` renews them. After adding or updating dependencies, check their licenses. The script fails if a license isn't permissive or its text is missing:
 
 ```bash
 python3 packaging/collect_licenses.py licenses.txt --filter-platform x86_64-unknown-linux-gnu
@@ -25,7 +25,7 @@ python3 packaging/collect_licenses.py licenses.txt --filter-platform aarch64-app
 
 ## Releases
 
-1. Set `version` in `Cargo.toml` and merge it into `main`.
+1. Set `version` in `Cargo.toml`, run `cargo build` so that `Cargo.lock` follows, and merge it into `main`.
 2. Push a tag with the same version: `git tag -a v1.2.3 -m "Version 1.2.3" && git push origin v1.2.3`
 
 The workflow [release.yml](.github/workflows/release.yml) then builds the programs for Windows, macOS and Linux, tries them out and attaches them to a new GitHub release. To only try out the builds, start it by hand under "Actions"; pull requests that change the packaging do this as well.

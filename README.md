@@ -59,13 +59,13 @@ and the command line tool:
 ```bash
 git clone https://github.com/vaultecki/rust-qr-data-exchange
 cd rust-qr-data-exchange
-cargo install --path .
+cargo install --locked --path .
 ```
 
 Only the command line tool, with far fewer dependencies:
 
 ```bash
-cargo install --path . --no-default-features
+cargo install --locked --path . --no-default-features
 ```
 
 ### Menu entry on Linux

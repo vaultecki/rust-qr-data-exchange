@@ -72,7 +72,7 @@ jobs:
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Run tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build and pack
         run: packaging/package.sh
