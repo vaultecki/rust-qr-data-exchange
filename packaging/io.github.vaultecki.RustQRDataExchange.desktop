@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=QR Data Exchange
+Comment=Transfer files via encrypted QR codes
+Comment[de]=Dateien über verschlüsselte QR-Codes übertragen
+Exec=qr-data-exchange-gui
+Icon=io.github.vaultecki.RustQRDataExchange
+Categories=Utility;Security;
+Terminal=false
+StartupNotify=true

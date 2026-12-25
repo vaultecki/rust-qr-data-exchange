@@ -1,29 +1,58 @@
 [package]
 name = "qr-data-exchange"
-version = "0.1.0"
+version = "0.4.9"
 edition = "2021"
+license = "Apache-2.0"
+description = "Transfers files via QR codes: bundled into a tar archive, compressed with LZMA, encrypted, and encoded as one or more QR codes."
+default-run = "qr-data-exchange-gui"
+
+[features]
+default = ["gui"]
+gui = ["dep:iced", "dep:rfd", "dep:tokio"]
+
+[[bin]]
+name = "qr-data-exchange"
+path = "src/bin/cli.rs"
+
+[[bin]]
+name = "qr-data-exchange-gui"
+path = "src/bin/gui.rs"
+required-features = ["gui"]
 
 [dependencies]
 # --- GUI ---
-iced = { version = "0.13", features = ["tokio", "image"] }
+iced = { version = "0.13", features = ["tokio", "image"], optional = true }
+rfd = { version = "0.15", optional = true } # Datei-Dialoge
+tokio = { version = "1", features = ["rt"], optional = true }
 
-# --- Async Runtime ---
-tokio = { version = "1", features = ["fs"] }
+# --- CLI ---
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
 
 # --- QR & Bildverarbeitung ---
-qrcode = { version = "0.14", default-features = false, features = ["image"] }
-image = { version = "0.25", features = ["png"] }
-rqrr = "0.7"
+qrcode = { version = "0.14", default-features = false, features = ["image", "svg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tiff"] }
+rqrr = "0.10"
 
 # --- Daten & Kryptografie ---
 sodiumoxide = "0.2"
-zstd = "0.13"
+liblzma = "0.4"
+tar = { version = "0.4", default-features = false }
 rmp-serde = "1.1"
 serde = { version = "1.0", features = ["derive"] }
+serde_bytes = "0.11"
 base64 = "0.22"
 
 # --- Hilfsprogramme ---
-rfd = "0.14" # Für Datei-Dialoge
-thiserror = "1.0" # Für Error-Handling
+thiserror = "1.0"
 tracing = "0.1"
 tracing-subscriber = "0.3"
+
+[dev-dependencies]
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+
+# Argon2i ist absichtlich teuer, ohne Optimierung aber auch in Debug-Builds unnötig langsam.
+[profile.dev.package.libsodium-sys]
+opt-level = 3
