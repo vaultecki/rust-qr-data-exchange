@@ -36,7 +36,7 @@ cargo run --release
 ```
 
 **Generate QR**: enter a password twice, select files or a folder (or drop them onto the window), then
-"Generate QR". The QR codes can be browsed and saved; "Save All" also writes the QR texts as `.txt`.
+"Generate QR". The QR codes open in their own window, where they can be browsed and saved; "Save All" also writes the QR texts as `.txt`.
 
 **Read QR**: enter the password, then add QR code images, `.txt` files or pasted QR text in any
 order. Once all parts are loaded, "Decrypt and Extract to Folder" restores the files.

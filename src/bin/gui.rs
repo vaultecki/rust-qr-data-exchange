@@ -21,16 +21,17 @@ fn main() -> iced::Result {
         .with(tracing_subscriber::fmt::layer())
         .with(Targets::new().with_target("qr_data_exchange", tracing::Level::INFO))
         .init();
-    iced::application("QR Data Exchange", App::update, App::view)
-        .theme(|_| Theme::Light)
-        .window(window_settings())
+    iced::daemon(App::title, App::update, App::view)
+        .theme(|_, _| Theme::Light)
         .subscription(App::subscription)
-        .run()
+        .run_with(App::new)
 }
 
-fn window_settings() -> window::Settings {
+/// Windows are always opened in their final size. Resizing them later doesn't work under
+/// Wayland: iced isn't told about it and shows its old, stretched content.
+fn window_settings(size: Size) -> window::Settings {
     window::Settings {
-        size: MAIN_SIZE,
+        size,
         min_size: Some(MIN_SIZE),
         icon: window::icon::from_file_data(include_bytes!("../../packaging/icon-256.png"), None).ok(),
         // Wayland has no window icons, the desktop finds it through the .desktop file of this name.
@@ -69,8 +70,10 @@ type LoadResult = (Vec<DecryptedPart>, Vec<String>);
 #[derive(Debug, Clone)]
 enum Message {
     TabSelected(Tab),
-    FileHovered,
-    FileDropped(PathBuf),
+    WindowOpened,
+    WindowClosed(window::Id),
+    FileHovered(window::Id),
+    FileDropped(window::Id, PathBuf),
 
     GeneratePassword(String),
     RepeatPassword(String),
@@ -103,6 +106,9 @@ enum Message {
 
 #[derive(Default)]
 struct App {
+    main_window: Option<window::Id>,
+    result_window: Option<window::Id>,
+
     tab: Tab,
     busy: bool,
     /// Outcome of the last action: message or error.
@@ -116,6 +122,7 @@ struct App {
     /// Waits for being encrypted, or for the confirmation if that takes long.
     payload: Option<Payload>,
     result: Vec<QrPart>,
+    result_status: Option<Result<String, String>>,
     current: usize,
 
     read_password: String,
@@ -126,10 +133,25 @@ struct App {
 }
 
 impl App {
+    fn new() -> (Self, Task<Message>) {
+        let (id, open) = window::open(window_settings(MAIN_SIZE));
+        let app = Self { main_window: Some(id), ..Self::default() };
+        (app, open.map(|_| Message::WindowOpened))
+    }
+
+    fn title(&self, id: window::Id) -> String {
+        if self.result_window == Some(id) {
+            "Generated QR Codes".to_owned()
+        } else {
+            "QR Data Exchange".to_owned()
+        }
+    }
+
     fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(|event, _, _| match event {
-            iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
-            iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+        event::listen_with(|event, _, id| match event {
+            iced::Event::Window(window::Event::Closed) => Some(Message::WindowClosed(id)),
+            iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered(id)),
+            iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(id, path)),
             _ => None,
         })
     }
@@ -167,8 +189,19 @@ impl App {
                 self.tab = tab;
                 self.status = None;
             }
-            Message::FileHovered => self.new_drop = true,
-            Message::FileDropped(path) => {
+            Message::WindowOpened => {}
+            Message::WindowClosed(id) => {
+                if self.main_window == Some(id) {
+                    return iced::exit();
+                }
+                if self.result_window == Some(id) {
+                    self.result_window = None;
+                    self.result.clear();
+                }
+            }
+            Message::FileHovered(id) => self.new_drop = self.main_window == Some(id),
+            Message::FileDropped(id, _) if self.main_window != Some(id) => {}
+            Message::FileDropped(_, path) => {
                 let first = std::mem::take(&mut self.new_drop);
                 if self.tab == Tab::Read {
                     if self.busy {
@@ -176,7 +209,7 @@ impl App {
                     } else {
                         return self.load_files(vec![path]);
                     }
-                } else if self.result.is_empty() && self.payload.is_none() && !self.busy {
+                } else if self.payload.is_none() && !self.busy {
                     if first {
                         self.selected.clear();
                     }
@@ -244,13 +277,21 @@ impl App {
                     Ok(parts) => {
                         self.result = parts;
                         self.current = 0;
-                        return resize(RESULT_SIZE);
+                        self.result_status = None;
+                        // A window that is still open shows the new QR codes.
+                        if let Some(id) = self.result_window {
+                            return window::gain_focus(id);
+                        }
+                        let (id, open) = window::open(window_settings(RESULT_SIZE));
+                        self.result_window = Some(id);
+                        return open.map(|_| Message::WindowOpened);
                     }
                     Err(e) => return self.fail(&e),
                 }
             }
 
             Message::ShowPart(index) => self.current = index,
+            Message::SaveCurrent if self.result.is_empty() => {}
             Message::SaveCurrent => {
                 let text = self.result[self.current].text.clone();
                 let name = format!("qr_part_{}_of_{}.png", self.current + 1, self.result.len());
@@ -288,13 +329,13 @@ impl App {
             }
             Message::Saved(outcome) => {
                 if outcome.is_some() {
-                    self.status = outcome;
+                    self.result_status = outcome;
                 }
             }
             Message::CloseResult => {
-                self.result.clear();
-                self.status = None;
-                return resize(MAIN_SIZE);
+                if let Some(id) = self.result_window {
+                    return window::close(id);
+                }
             }
 
             Message::ReadPassword(password) => self.read_password = password,
@@ -367,7 +408,10 @@ impl App {
         Task::none()
     }
 
-    fn view(&self) -> Element<'_, Message> {
+    fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if self.result_window == Some(id) {
+            return self.result_view();
+        }
         let mut content = column![].spacing(15).padding(15);
         if let Some(warning) = self.payload.as_ref().and_then(Payload::many_parts_warning) {
             content = content.push(text(warning)).push(
@@ -377,7 +421,7 @@ impl App {
                 ]
                 .spacing(10),
             );
-        } else if self.result.is_empty() {
+        } else {
             let tab = |label, tab| {
                 button(label)
                     .style(if self.tab == tab { button::primary } else { button::secondary })
@@ -389,19 +433,13 @@ impl App {
                     Tab::Generate => self.generate_view(),
                     Tab::Read => self.read_view(),
                 });
-        } else {
-            content = content.push(self.result_view());
         }
 
         if self.busy {
             content = content.push(text("Processing..."));
         }
         if let Some(status) = &self.status {
-            let (message, style): (_, fn(&Theme) -> text::Style) = match status {
-                Ok(message) => (message, text::success),
-                Err(message) => (message, text::danger),
-            };
-            content = content.push(scrollable(text(message).style(style).width(Length::Fill)));
+            content = content.push(status_view(status));
         }
         content.into()
     }
@@ -440,7 +478,10 @@ impl App {
 
     fn result_view(&self) -> Element<'_, Message> {
         let total = self.result.len();
-        let part = &self.result[self.current];
+        // Empty for a moment while the window is closing.
+        let Some(part) = self.result.get(self.current) else {
+            return text("").into();
+        };
         let previous = self.current.checked_sub(1).map(Message::ShowPart);
         let next = (self.current + 1 < total).then_some(Message::ShowPart(self.current + 1));
         // The QR text is base64, so it can be cut at any byte.
@@ -448,7 +489,7 @@ impl App {
             Some(start) => format!("QR text: {start}..."),
             None => format!("QR text: {}", part.text),
         };
-        column![
+        let mut content = column![
             text(format!("{total} QR code(s) generated")).size(18),
             row![
                 button("< Previous").on_press_maybe(previous),
@@ -473,8 +514,12 @@ impl App {
             .spacing(10),
         ]
         .spacing(10)
-        .align_x(Alignment::Center)
-        .into()
+        .padding(15)
+        .align_x(Alignment::Center);
+        if let Some(status) = &self.result_status {
+            content = content.push(status_view(status));
+        }
+        content.into()
     }
 
     fn read_view(&self) -> Element<'_, Message> {
@@ -525,8 +570,12 @@ fn password_input(value: &str, on_input: fn(String) -> Message) -> Element<'_, M
     text_input("", value).secure(true).on_input(on_input).width(280).into()
 }
 
-fn resize(size: Size) -> Task<Message> {
-    window::get_latest().and_then(move |id| window::resize(id, size))
+fn status_view(status: &Result<String, String>) -> Element<'_, Message> {
+    let (message, style): (_, fn(&Theme) -> text::Style) = match status {
+        Ok(message) => (message, text::success),
+        Err(message) => (message, text::danger),
+    };
+    scrollable(text(message).style(style).width(Length::Fill)).into()
 }
 
 fn to_paths(files: Vec<rfd::FileHandle>) -> Vec<PathBuf> {
@@ -637,16 +686,37 @@ mod tests {
 
     #[test]
     fn a_new_drop_replaces_the_selection() {
-        let mut app = App { selected: vec!["old".into()], ..App::default() };
+        let (mut app, _) = App::new();
+        app.selected = vec!["old".into()];
+        let (main, other) = (app.main_window.unwrap(), window::Id::unique());
         for message in [
-            Message::FileHovered,
-            Message::FileHovered,
-            Message::FileDropped("a".into()),
-            Message::FileDropped("b".into()),
+            Message::FileHovered(main),
+            Message::FileHovered(main),
+            Message::FileDropped(main, "a".into()),
+            Message::FileDropped(main, "b".into()),
+            Message::FileDropped(other, "c".into()),
         ] {
             let _ = app.update(message);
         }
         assert_eq!(app.selected, [PathBuf::from("a"), PathBuf::from("b")]);
+    }
+
+    #[test]
+    fn qr_codes_have_their_own_window() {
+        let part = |text: &str| QrPart { text: text.into(), image: image::Handle::from_rgba(1, 1, vec![0; 4]) };
+        let (mut app, _) = App::new();
+        let _ = app.update(Message::Generated(Ok(vec![part("a"), part("b")])));
+        let id = app.result_window.unwrap();
+        assert_ne!(app.main_window, Some(id));
+
+        // Further QR codes replace the ones in the open window.
+        let _ = app.update(Message::ShowPart(1));
+        let _ = app.update(Message::Generated(Ok(vec![part("c")])));
+        assert_eq!((app.result_window, app.current, app.result.len()), (Some(id), 0, 1));
+
+        let _ = app.update(Message::WindowClosed(id));
+        assert!(app.result_window.is_none() && app.result.is_empty());
+        let _ = app.update(Message::SaveCurrent);
     }
 
     #[test]
