@@ -8,7 +8,8 @@ connection is available or desired.
 
 This is the Rust counterpart of
 [py-qr-data-exchange](https://github.com/vaultecki/py-qr-data-exchange). Both tools use the same
-format (as of version 0.3.1): QR codes created by one can be read by the other.
+format, limits and safety checks (as of version 0.4.9): QR codes created by one can be read by the
+other. The format has not changed since version 0.3.1.
 
 ## Features
 
@@ -34,10 +35,10 @@ A C compiler is required for the bundled libsodium.
 cargo run --release
 ```
 
-**QR erstellen**: enter a password, select files or a folder (or drop them onto the window), then
+**Generate QR**: enter a password twice, select files or a folder (or drop them onto the window), then
 "Generate QR". The QR codes can be browsed and saved; "Save All" also writes the QR texts as `.txt`.
 
-**QR einlesen**: enter the password, then add QR code images, `.txt` files or pasted QR text in any
+**Read QR**: enter the password, then add QR code images, `.txt` files or pasted QR text in any
 order. Once all parts are loaded, "Decrypt and Extract to Folder" restores the files.
 
 Drag & drop is not available in native Wayland windows. Run the GUI through XWayland
@@ -68,8 +69,9 @@ qr-data-exchange decrypt -t "BASE64STRING..." -o restored/
 qr-data-exchange decrypt --text-file qr_texts.txt -o restored/
 ```
 
-The password is requested interactively. `-p` passes it as an argument, which is visible in the
-shell history and process list. The extension given to `generate -o` selects the image format
+The password is requested interactively, twice when generating. For scripts, `--password-file FILE`
+reads it from a UTF-8 text file with a single line, or from standard input for `-`. `-p` also works
+but isn't recommended: the password is visible in the shell history and process list. The extension given to `generate -o` selects the image format
 (PNG, SVG, JPEG, ...).
 
 ## Format
@@ -90,8 +92,15 @@ base64(msgpack({
 
 QR codes from version 0.1.0 of this tool (zstd, single part) cannot be read anymore.
 
-When extracting, archives with entries that would end up or point outside of the output folder are
-refused.
+## Limits and checks
+
+- At most 2953 characters per QR code, 10,000 parts, 256 MiB uncompressed content, and 100,000 files
+  and folders. From 50 QR codes on, the GUI asks before generating them and the CLI prints a warning.
+- Only regular files and folders are transferred. Folders that contain symbolic links are refused; a
+  link that is selected itself is followed.
+- Anyone who knows the password can create QR codes, so the content is not trusted either:
+  decompression is limited, and the archive is checked completely before anything is written. Links,
+  special files, absolute paths and `..` are refused.
 
 ## Tests
 
@@ -99,7 +108,7 @@ refused.
 cargo test
 ```
 
-`tests/fixtures` contains QR codes created by the Python tool.
+`tests/data` contains QR codes created by past releases of the Python tool.
 
 ## License
 

@@ -33,8 +33,10 @@ pub fn generate_salt() -> Result<Salt, CryptoError> {
     Ok(argon2i13::gen_salt())
 }
 
-/// Derives the key with the same (MODERATE) Argon2i cost as the Python tool.
-/// The parameters are not part of the wire format, so they must never change.
+// QR codes don't store these values, so changing them makes every existing one unreadable.
+const OPSLIMIT: argon2i13::OpsLimit = argon2i13::OpsLimit(6);
+const MEMLIMIT: argon2i13::MemLimit = argon2i13::MemLimit(128 * 1024 * 1024);
+
 pub fn derive_key(password: &str, salt: &Salt) -> Result<Key, CryptoError> {
     init()?;
     if password.is_empty() {
@@ -45,8 +47,8 @@ pub fn derive_key(password: &str, salt: &Salt) -> Result<Key, CryptoError> {
         &mut key.0,
         password.as_bytes(),
         salt,
-        argon2i13::OPSLIMIT_MODERATE,
-        argon2i13::MEMLIMIT_MODERATE,
+        OPSLIMIT,
+        MEMLIMIT,
     )
     .map_err(|_| CryptoError::KeyDerivation)?;
     Ok(key)

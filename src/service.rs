@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use image::{imageops, DynamicImage, GrayImage, Luma};
-use qrcode::{render::svg, EcLevel, QrCode};
+use qrcode::{bits::Bits, render::svg, types::QrError as CodeError, EcLevel, QrCode, Version};
 use thiserror::Error;
 
 use crate::{archive, multi_part, multi_part::QrError};
@@ -14,7 +14,7 @@ use crate::{archive, multi_part, multi_part::QrError};
 #[derive(Error, Debug)]
 pub enum ImageError {
     #[error("QR code could not be created: {0}")]
-    Generate(#[from] qrcode::types::QrError),
+    Generate(#[from] CodeError),
     #[error("{}: {source}", path.display())]
     Image { path: PathBuf, source: image::ImageError },
     #[error("{}: {source}", path.display())]
@@ -23,16 +23,32 @@ pub enum ImageError {
     NotFound,
 }
 
+/// Creates the smallest QR code that fits the text, in byte mode only.
+///
+/// The library's automatic mix of modes can need more space than plain byte mode, so that
+/// texts close to the maximum length would be refused.
+fn encode(text: &str) -> Result<QrCode, CodeError> {
+    for version in (1..=40).map(Version::Normal) {
+        let mut bits = Bits::new(version);
+        match bits.push_byte_data(text.as_bytes()).and_then(|()| bits.push_terminator(EcLevel::L)) {
+            Ok(()) => return QrCode::with_bits(bits, EcLevel::L),
+            Err(CodeError::DataTooLong) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(CodeError::DataTooLong)
+}
+
 /// Renders the QR code with 10 pixels per module, like the Python tool.
 pub fn render(text: &str) -> Result<GrayImage, ImageError> {
-    let code = QrCode::with_error_correction_level(text, EcLevel::L)?;
+    let code = encode(text)?;
     Ok(code.render::<Luma<u8>>().module_dimensions(10, 10).build())
 }
 
 /// Saves the QR code; the file extension selects the format (SVG or a pixel format).
 pub fn save(text: &str, path: &Path) -> Result<(), ImageError> {
     if has_extension(path, "svg") {
-        let code = QrCode::with_error_correction_level(text, EcLevel::L)?;
+        let code = encode(text)?;
         let svg = code.render::<svg::Color>().module_dimensions(10, 10).build();
         return std::fs::write(path, svg).map_err(|source| ImageError::Io { path: path.to_owned(), source });
     }
@@ -107,7 +123,10 @@ mod tests {
     #[test]
     fn largest_qr_code_can_be_saved_and_read() {
         let dir = tempfile::tempdir().unwrap();
-        let text: String = ('a'..='z').cycle().take(crate::DEFAULT_MAX_QR_BYTES).collect();
+        // Short runs of digits and capitals tempt encoders to switch modes too often.
+        let text: String = "aB3dEF123456gHIJKLMNO+/x98765432yZ".chars().cycle().take(multi_part::MAX_QR_TEXT_LENGTH).collect();
+        assert_eq!(encode(&text).unwrap().version(), Version::Normal(40));
+        assert_eq!(encode("short").unwrap().version(), Version::Normal(1));
         for name in ["qr.png", "qr.jpg"] {
             let path = dir.path().join(name);
             save(&text, &path).unwrap();

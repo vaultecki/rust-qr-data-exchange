@@ -3,13 +3,14 @@
 
 use std::error::Error;
 use std::fmt::Write;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use qr_data_exchange::{multi_part, service, DEFAULT_MAX_QR_BYTES};
-use tracing::{error, info, Level};
+use qr_data_exchange::multi_part::{self, Payload, MAX_QR_TEXT_LENGTH};
+use qr_data_exchange::service;
+use tracing::{error, info, warn, Level};
 
 const EXAMPLES: &str = "\
 Examples:
@@ -18,6 +19,9 @@ Examples:
 
   # Generate QR code(s) from multiple files and/or a folder
   qr-data-exchange generate -i file_a.txt file_b.pdf some_folder/
+
+  # Read the password from a file, e.g. in scripts
+  qr-data-exchange generate -i small_file.txt --password-file password.txt
 
   # Read QR code(s) and extract to a folder
   qr-data-exchange read -i qr_part1.png qr_part2.png -o restored/
@@ -49,6 +53,19 @@ enum Command {
     Decrypt(DecryptArgs),
 }
 
+/// Without these options, the password is asked for.
+#[derive(Args)]
+#[group(multiple = false)]
+struct PasswordArgs {
+    /// Read the password from the only line of this file ("-" for standard input)
+    #[arg(long, value_name = "FILE")]
+    password_file: Option<PathBuf>,
+    /// Password. Not recommended: visible in the shell history and process list.
+    /// Leave it out to be asked for the password, or use --password-file
+    #[arg(short, long)]
+    password: Option<String>,
+}
+
 #[derive(Args)]
 struct GenerateArgs {
     /// Input file(s) and/or directory(ies)
@@ -57,11 +74,10 @@ struct GenerateArgs {
     /// Output file/prefix for QR code(s) (default: derived from input)
     #[arg(short, long)]
     output: Option<PathBuf>,
-    /// Password (will be requested interactively if not provided)
-    #[arg(short, long)]
-    password: Option<String>,
+    #[command(flatten)]
+    password: PasswordArgs,
     /// Maximum size per QR code in bytes
-    #[arg(long, default_value_t = DEFAULT_MAX_QR_BYTES)]
+    #[arg(long, default_value_t = MAX_QR_TEXT_LENGTH)]
     max_size: usize,
     /// Show QR code text
     #[arg(long)]
@@ -79,9 +95,8 @@ struct ReadArgs {
     /// Output directory (automatically decrypts and extracts here if provided)
     #[arg(short, long)]
     output: Option<PathBuf>,
-    /// Password (will be requested interactively if not provided)
-    #[arg(short, long)]
-    password: Option<String>,
+    #[command(flatten)]
+    password: PasswordArgs,
     /// Show QR code texts
     #[arg(long)]
     show_text: bool,
@@ -98,9 +113,8 @@ struct DecryptArgs {
     /// Output directory to extract the recovered files/folders into
     #[arg(short, long)]
     output: PathBuf,
-    /// Password (will be requested interactively if not provided)
-    #[arg(short, long)]
-    password: Option<String>,
+    #[command(flatten)]
+    password: PasswordArgs,
 }
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -133,16 +147,56 @@ fn main() -> ExitCode {
     }
 }
 
-fn ask_password(argument: Option<String>) -> Result<String> {
-    let password = match argument.filter(|p| !p.is_empty()) {
-        Some(password) => password,
-        None => rpassword::prompt_password("Enter password: ")
-            .map_err(|e| format!("Password could not be read: {e}"))?,
-    };
-    if password.is_empty() {
-        return Err("Password cannot be empty.".into());
+impl PasswordArgs {
+    /// With `repeat`, a password that is typed in has to be entered twice.
+    fn get(self, repeat: bool) -> Result<String> {
+        let password = if let Some(file) = self.password_file {
+            read_password_file(&file).map_err(|e| format!("Cannot read password file: {e}"))?
+        } else if let Some(password) = self.password.filter(|p| !p.is_empty()) {
+            warn!(
+                "A password given with -p/--password is visible in the shell history and process \
+                 list. Leave it out to be asked for it, or use --password-file."
+            );
+            password
+        } else {
+            let password = prompt("Enter password: ")?;
+            if repeat && !password.is_empty() && prompt("Repeat password: ")? != password {
+                return Err("The passwords do not match.".into());
+            }
+            password
+        };
+        if password.is_empty() {
+            return Err("Password cannot be empty.".into());
+        }
+        Ok(password)
     }
-    Ok(password)
+}
+
+fn prompt(text: &str) -> Result<String> {
+    Ok(rpassword::prompt_password(text).map_err(|e| format!("Password could not be read: {e}"))?)
+}
+
+fn read_password_file(path: &Path) -> Result<String> {
+    let mut data = Vec::new();
+    if path == Path::new("-") {
+        std::io::stdin().read_to_end(&mut data)?;
+    } else {
+        data = std::fs::read(path)?;
+    }
+    parse_password(data)
+}
+
+fn parse_password(data: Vec<u8>) -> Result<String> {
+    // The original message would contain parts of the password.
+    let text = String::from_utf8(data).map_err(|_| "it is not UTF-8 text")?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    // Only the line break at the end is dropped; spaces may be part of the password.
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    if text.contains(['\n', '\r']) {
+        return Err("it must contain the password on a single line".into());
+    }
+    Ok(text.to_owned())
 }
 
 fn check_exists(paths: &[PathBuf]) -> Result<()> {
@@ -154,8 +208,14 @@ fn check_exists(paths: &[PathBuf]) -> Result<()> {
 
 fn generate(args: GenerateArgs) -> Result<()> {
     check_exists(&args.input)?;
-    let password = ask_password(args.password)?;
-    let texts = multi_part::serialize_paths(&args.input, &password, args.max_size)?;
+    // There is no password recovery, so a typo would make the data unreadable.
+    let password = args.password.get(true)?;
+    let payload = Payload::from_paths(&args.input, args.max_size)?;
+    // Only a warning instead of a question, so that scripts don't get stuck.
+    if let Some(warning) = payload.many_parts_warning() {
+        warn!("{warning}");
+    }
+    let texts = payload.encrypt(&password)?;
 
     // Without --output, a single input lends its name to the QR code(s).
     let base = args.output.as_deref().unwrap_or(&args.input[0]);
@@ -245,12 +305,34 @@ fn decrypt(args: DecryptArgs) -> Result<()> {
     extract(&texts, args.password, &args.output)
 }
 
-fn extract(texts: &[String], password: Option<String>, output: &Path) -> Result<()> {
-    let password = ask_password(password)?;
+fn extract(texts: &[String], password: PasswordArgs, output: &Path) -> Result<()> {
+    let password = password.get(false)?;
     let files = service::decrypt_to_dir(texts, &password, output)?;
     info!("{} file(s) extracted to: {}", files.len(), output.display());
     for file in files {
         info!("  {}", file.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_are_consistent() {
+        Cli::command().debug_assert();
+        let both = ["x", "read", "-i", "a", "-p", "x", "--password-file", "y"];
+        assert!(Cli::try_parse_from(both).is_err());
+    }
+
+    #[test]
+    fn password_file_content() {
+        let parse = |data: &[u8]| parse_password(data.to_vec()).ok();
+        assert_eq!(parse(b" p w \r\n").as_deref(), Some(" p w "));
+        assert_eq!(parse("\u{feff}pässwort".as_bytes()).as_deref(), Some("pässwort"));
+        assert_eq!(parse(b"a\nb\n"), None);
+        assert_eq!(parse(b"a\n\n"), None);
+        assert_eq!(parse(b"\xff"), None);
+    }
 }

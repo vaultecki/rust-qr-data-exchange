@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::{button, column, container, horizontal_space, image, row, scrollable, text, text_input};
 use iced::{event, window, Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
-use qr_data_exchange::{collector::Collector, multi_part, service, DEFAULT_MAX_QR_BYTES};
+use qr_data_exchange::multi_part::{self, Payload, MAX_QR_TEXT_LENGTH};
+use qr_data_exchange::{collector::Collector, service};
 use rfd::AsyncFileDialog;
 use tracing_subscriber::{filter::Targets, prelude::*};
 
@@ -58,8 +59,8 @@ struct QrPart {
 #[derive(Debug, Clone)]
 struct DecryptedPart {
     text: String,
-    number: u32,
-    total: u32,
+    number: usize,
+    total: usize,
 }
 
 /// Successfully decrypted parts plus the errors of all others.
@@ -72,10 +73,14 @@ enum Message {
     FileDropped(PathBuf),
 
     GeneratePassword(String),
+    RepeatPassword(String),
     BrowseFiles,
     BrowseFolder,
     InputSelected(Option<Vec<PathBuf>>),
     Generate,
+    Packed(Result<Payload, String>),
+    Encrypt,
+    CancelGenerate,
     Generated(Result<Vec<QrPart>, String>),
 
     ShowPart(usize),
@@ -106,7 +111,10 @@ struct App {
     new_drop: bool,
 
     generate_password: String,
+    repeat_password: String,
     selected: Vec<PathBuf>,
+    /// Waits for being encrypted, or for the confirmation if that takes long.
+    payload: Option<Payload>,
     result: Vec<QrPart>,
     current: usize,
 
@@ -168,7 +176,7 @@ impl App {
                     } else {
                         return self.load_files(vec![path]);
                     }
-                } else if self.result.is_empty() && !self.busy {
+                } else if self.result.is_empty() && self.payload.is_none() && !self.busy {
                     if first {
                         self.selected.clear();
                     }
@@ -177,6 +185,7 @@ impl App {
             }
 
             Message::GeneratePassword(password) => self.generate_password = password,
+            Message::RepeatPassword(password) => self.repeat_password = password,
             Message::BrowseFiles => {
                 return Task::perform(AsyncFileDialog::new().pick_files(), |files| {
                     Message::InputSelected(files.map(to_paths))
@@ -196,12 +205,39 @@ impl App {
                 if self.generate_password.is_empty() {
                     return self.fail("Please enter a password.");
                 }
+                // There is no password recovery, so a typo would make the data unreadable.
+                if self.generate_password != self.repeat_password {
+                    return self.fail("The passwords do not match.");
+                }
                 if self.selected.is_empty() {
                     return self.fail("Please select file(s) or a folder.");
                 }
-                let (paths, password) = (self.selected.clone(), self.generate_password.clone());
-                return self.run(move || generate(&paths, &password), Message::Generated);
+                let paths = self.selected.clone();
+                return self.run(
+                    move || Payload::from_paths(&paths, MAX_QR_TEXT_LENGTH).map_err(|e| e.to_string()),
+                    Message::Packed,
+                );
             }
+            Message::Packed(result) => {
+                self.busy = false;
+                match result {
+                    Ok(payload) => {
+                        let confirm = payload.many_parts_warning().is_some();
+                        self.payload = Some(payload);
+                        if !confirm {
+                            return self.update(Message::Encrypt);
+                        }
+                    }
+                    Err(e) => return self.fail(&e),
+                }
+            }
+            Message::Encrypt => {
+                if let Some(payload) = self.payload.take() {
+                    let password = self.generate_password.clone();
+                    return self.run(move || encrypt(&payload, &password), Message::Generated);
+                }
+            }
+            Message::CancelGenerate => self.payload = None,
             Message::Generated(result) => {
                 self.busy = false;
                 match result {
@@ -333,14 +369,22 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let mut content = column![].spacing(15).padding(15);
-        if self.result.is_empty() {
+        if let Some(warning) = self.payload.as_ref().and_then(Payload::many_parts_warning) {
+            content = content.push(text(warning)).push(
+                row![
+                    button("Continue").on_press(Message::Encrypt),
+                    button("Cancel").style(button::secondary).on_press(Message::CancelGenerate),
+                ]
+                .spacing(10),
+            );
+        } else if self.result.is_empty() {
             let tab = |label, tab| {
                 button(label)
                     .style(if self.tab == tab { button::primary } else { button::secondary })
                     .on_press_maybe(self.when_idle(Message::TabSelected(tab)))
             };
             content = content
-                .push(row![tab("QR erstellen", Tab::Generate), tab("QR einlesen", Tab::Read)].spacing(5))
+                .push(row![tab("Generate QR", Tab::Generate), tab("Read QR", Tab::Read)].spacing(5))
                 .push(match self.tab {
                     Tab::Generate => self.generate_view(),
                     Tab::Read => self.read_view(),
@@ -374,6 +418,7 @@ impl App {
         };
         column![
             labeled("Password:", password_input(&self.generate_password, Message::GeneratePassword)),
+            labeled("Repeat password:", password_input(&self.repeat_password, Message::RepeatPassword)),
             labeled("Files/Folder:", text(selection).width(Length::Fill)),
             labeled(
                 "",
@@ -470,7 +515,7 @@ impl App {
 }
 
 fn labeled<'a>(label: &'a str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    row![text(label).width(110), content.into()]
+    row![text(label).width(140), content.into()]
         .spacing(10)
         .align_y(Alignment::Center)
         .into()
@@ -488,8 +533,9 @@ fn to_paths(files: Vec<rfd::FileHandle>) -> Vec<PathBuf> {
     files.iter().map(|file| file.path().to_owned()).collect()
 }
 
-fn generate(paths: &[PathBuf], password: &str) -> Result<Vec<QrPart>, String> {
-    multi_part::serialize_paths(paths, password, DEFAULT_MAX_QR_BYTES)
+fn encrypt(payload: &Payload, password: &str) -> Result<Vec<QrPart>, String> {
+    payload
+        .encrypt(password)
         .map_err(|e| e.to_string())?
         .into_iter()
         .map(|text| {
@@ -572,7 +618,8 @@ mod tests {
         std::fs::write(&file, "content").unwrap();
         let mut app = App { tab: Tab::Read, read_password: PASSWORD.into(), ..App::default() };
 
-        let texts: Vec<String> = generate(&[file], PASSWORD).unwrap().into_iter().map(|p| p.text).collect();
+        let payload = Payload::from_paths(&[file], MAX_QR_TEXT_LENGTH).unwrap();
+        let texts: Vec<String> = encrypt(&payload, PASSWORD).unwrap().into_iter().map(|p| p.text).collect();
         save_all(&texts, dir.path()).unwrap();
 
         for name in ["qr_part_1_of_1.png", "qr_part_1_of_1.txt"] {
@@ -607,5 +654,29 @@ mod tests {
         let mut app = App::default();
         let _ = app.update(Message::Generate);
         assert!(matches!(app.status, Some(Err(_))) && !app.busy);
+
+        app.generate_password = "a".into();
+        app.repeat_password = "b".into();
+        app.selected = vec!["file".into()];
+        let _ = app.update(Message::Generate);
+        assert!(matches!(&app.status, Some(Err(e)) if e.contains("match")) && !app.busy);
+    }
+
+    #[test]
+    fn many_parts_have_to_be_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, (0..2000u32).flat_map(|i| i.wrapping_mul(i).to_le_bytes()).collect::<Vec<_>>()).unwrap();
+        let payload = |size| Payload::from_paths(std::slice::from_ref(&file), size).unwrap();
+        assert!(payload(160).total_parts() >= multi_part::MANY_PARTS);
+
+        let mut app = App::default();
+        let _ = app.update(Message::Packed(Ok(payload(160))));
+        assert!(app.payload.is_some() && !app.busy);
+        let _ = app.update(Message::CancelGenerate);
+        assert!(app.payload.is_none() && !app.busy);
+
+        let _ = app.update(Message::Packed(Ok(payload(MAX_QR_TEXT_LENGTH))));
+        assert!(app.payload.is_none() && app.busy);
     }
 }

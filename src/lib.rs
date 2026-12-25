@@ -8,6 +8,3 @@ pub mod collector;
 pub mod crypto;
 pub mod multi_part;
 pub mod service;
-
-/// Capacity of the largest QR code (version 40, error correction level L, byte mode).
-pub const DEFAULT_MAX_QR_BYTES: usize = 2953;
