@@ -42,7 +42,7 @@ rqrr = "0.11"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 crypto_secretbox = "0.1"
 getrandom = "0.4"
-liblzma = "0.4"
+liblzma = { version = "0.4", features = ["static"] } # sonst fehlt sie eventuell auf anderen Rechnern
 tar = { version = "0.4", default-features = false }
 rmp-serde = "1.1"
 serde = { version = "1.0", features = ["derive"] }
@@ -58,6 +58,13 @@ tracing-subscriber = "0.3"
 serde_json = "1"
 sha2 = "0.11"
 tempfile = "3"
+
+# Symbol und Versionsangaben der .exe
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+strip = true
 
 # Argon2i ist absichtlich teuer, ohne Optimierung aber auch in Debug-Builds unnötig langsam.
 [profile.dev.package.argon2]
