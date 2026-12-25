@@ -45,7 +45,8 @@ fn check_release(version: &str) {
         let files: BTreeMap<_, _> = extracted
             .iter()
             .map(|path| {
-                let hash = format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()));
+                let digest = Sha256::digest(std::fs::read(path).unwrap());
+                let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
                 (path.strip_prefix(out.path()).unwrap().to_owned(), hash)
             })
             .collect();

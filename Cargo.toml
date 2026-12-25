@@ -2,6 +2,8 @@
 name = "qr-data-exchange"
 version = "0.4.9"
 edition = "2021"
+rust-version = "1.88"
+resolver = "3" # Wählt nur Versionen, die mit rust-version bauen.
 license = "Apache-2.0"
 description = "Transfers files via QR codes: bundled into a tar archive, compressed with LZMA, encrypted, and encoded as one or more QR codes."
 default-run = "qr-data-exchange-gui"
@@ -21,38 +23,45 @@ required-features = ["gui"]
 
 [dependencies]
 # --- GUI ---
-iced = { version = "0.13", features = ["tokio", "image"], optional = true }
-rfd = { version = "0.15", optional = true } # Datei-Dialoge
+iced = { version = "0.14", default-features = false, features = [
+    "wgpu", "tiny-skia", "x11", "wayland", "crisp", "web-colors", "tokio", "image-without-codecs", "fira-sans",
+], optional = true }
+rfd = { version = "0.17", optional = true } # Datei-Dialoge
 tokio = { version = "1", features = ["rt"], optional = true }
 
 # --- CLI ---
 clap = { version = "4", features = ["derive"] }
-rpassword = "7"
+rpassword = "8"
 
 # --- QR & Bildverarbeitung ---
-qrcode = { version = "0.14", default-features = false, features = ["image", "svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["image", "svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tiff"] }
-rqrr = "0.10"
+rqrr = "0.11"
 
 # --- Daten & Kryptografie ---
-sodiumoxide = "0.2"
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+crypto_secretbox = "0.1"
+getrandom = "0.4"
 liblzma = "0.4"
 tar = { version = "0.4", default-features = false }
 rmp-serde = "1.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_bytes = "0.11"
-base64 = "0.22"
+base64 = "0.23"
 
 # --- Hilfsprogramme ---
-thiserror = "1.0"
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 
 [dev-dependencies]
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 tempfile = "3"
 
 # Argon2i ist absichtlich teuer, ohne Optimierung aber auch in Debug-Builds unnötig langsam.
-[profile.dev.package.libsodium-sys]
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3

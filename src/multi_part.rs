@@ -120,7 +120,7 @@ fn max_chunk_size(max_qr_bytes: usize) -> Result<usize, QrError> {
         total: MAX_TOTAL_PARTS,
         data: vec![0; capacity],
     });
-    let outer = pack(&Outer { salt: vec![0; 16], encrypted: vec![0; inner.len() + crypto::OVERHEAD] });
+    let outer = pack(&Outer { salt: vec![0; crypto::SALT_LENGTH], encrypted: vec![0; inner.len() + crypto::OVERHEAD] });
     match capacity.saturating_sub(outer.len() - capacity) {
         0 => Err(QrError::MaxSizeTooSmall(max_qr_bytes)),
         size => Ok(size),
@@ -197,8 +197,8 @@ impl Payload {
 fn encrypt_part(packed: &[u8], password: &str) -> Result<String, QrError> {
     let salt = crypto::generate_salt()?;
     let key = crypto::derive_key(password, &salt)?;
-    let encrypted = crypto::encrypt(packed, &key);
-    Ok(STANDARD.encode(pack(&Outer { salt: salt.0.to_vec(), encrypted })))
+    let encrypted = crypto::encrypt(packed, &key)?;
+    Ok(STANDARD.encode(pack(&Outer { salt: salt.to_vec(), encrypted })))
 }
 
 /// Checks everything that is visible without the password.
@@ -214,7 +214,7 @@ fn unpack_outer(text: &str) -> Result<(Salt, Vec<u8>), QrError> {
     }
     let packed = STANDARD.decode(text).map_err(|e| QrError::InvalidText(e.to_string()))?;
     let outer: Outer = unpack(&packed).ok_or_else(|| invalid("unexpected data structure"))?;
-    let salt = Salt::from_slice(&outer.salt).ok_or_else(|| invalid("invalid salt"))?;
+    let salt = Salt::try_from(outer.salt.as_slice()).map_err(|_| invalid("invalid salt"))?;
     if outer.encrypted.len() <= crypto::OVERHEAD {
         return Err(invalid("invalid encrypted data"));
     }
