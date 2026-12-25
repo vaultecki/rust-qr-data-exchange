@@ -3,72 +3,76 @@
 
 //! Argon2i key derivation and NaCl SecretBox encryption.
 
-use sodiumoxide::crypto::{pwhash::argon2i13, secretbox};
+use argon2::{Algorithm, Argon2, Params, Version};
+use crypto_secretbox::{aead::Aead, KeyInit, Nonce, XSalsa20Poly1305};
 use thiserror::Error;
 
-pub use argon2i13::Salt;
-pub use secretbox::Key;
+pub const SALT_LENGTH: usize = 16;
+const KEY_LENGTH: usize = 32;
+const NONCE_LENGTH: usize = 24;
+const MAC_LENGTH: usize = 16;
+
+pub type Salt = [u8; SALT_LENGTH];
+pub type Key = XSalsa20Poly1305;
 
 /// Nonce and MAC that `encrypt` adds to the plaintext.
-pub const OVERHEAD: usize = secretbox::NONCEBYTES + secretbox::MACBYTES;
+pub const OVERHEAD: usize = NONCE_LENGTH + MAC_LENGTH;
 
 #[derive(Error, Debug)]
 pub enum CryptoError {
-    #[error("libsodium could not be initialized")]
-    Init,
+    #[error("The system provides no random numbers")]
+    Random,
     #[error("Password must not be empty")]
     EmptyPassword,
     #[error("Key derivation failed")]
     KeyDerivation,
+    #[error("Encryption failed")]
+    Encryption,
     #[error("Decryption failed (bad key or corrupted data)")]
     Decryption,
 }
 
-fn init() -> Result<(), CryptoError> {
-    sodiumoxide::init().map_err(|_| CryptoError::Init)
+fn random<const N: usize>() -> Result<[u8; N], CryptoError> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| CryptoError::Random)?;
+    Ok(bytes)
 }
 
 pub fn generate_salt() -> Result<Salt, CryptoError> {
-    init()?;
-    Ok(argon2i13::gen_salt())
+    random()
 }
 
 // QR codes don't store these values, so changing them makes every existing one unreadable.
-const OPSLIMIT: argon2i13::OpsLimit = argon2i13::OpsLimit(6);
-const MEMLIMIT: argon2i13::MemLimit = argon2i13::MemLimit(128 * 1024 * 1024);
+// They match libsodium's crypto_pwhash with argon2i13, which always uses one lane.
+const PASSES: u32 = 6;
+const MEMORY_KIB: u32 = 128 * 1024;
+const LANES: u32 = 1;
 
 pub fn derive_key(password: &str, salt: &Salt) -> Result<Key, CryptoError> {
-    init()?;
     if password.is_empty() {
         return Err(CryptoError::EmptyPassword);
     }
-    let mut key = Key([0; secretbox::KEYBYTES]);
-    argon2i13::derive_key(
-        &mut key.0,
-        password.as_bytes(),
-        salt,
-        OPSLIMIT,
-        MEMLIMIT,
-    )
-    .map_err(|_| CryptoError::KeyDerivation)?;
-    Ok(key)
+    let params = Params::new(MEMORY_KIB, PASSES, LANES, Some(KEY_LENGTH))
+        .map_err(|_| CryptoError::KeyDerivation)?;
+    let mut key = [0; KEY_LENGTH];
+    Argon2::new(Algorithm::Argon2i, Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .map_err(|_| CryptoError::KeyDerivation)?;
+    Ok(Key::new(&key.into()))
 }
 
 /// Returns nonce + ciphertext, the layout PyNaCl's `SecretBox.encrypt` produces.
-pub fn encrypt(data: &[u8], key: &Key) -> Vec<u8> {
-    let nonce = secretbox::gen_nonce();
-    let mut result = nonce.0.to_vec();
-    result.extend(secretbox::seal(data, &nonce, key));
-    result
+pub fn encrypt(data: &[u8], key: &Key) -> Result<Vec<u8>, CryptoError> {
+    let nonce: [u8; NONCE_LENGTH] = random()?;
+    let mut result = nonce.to_vec();
+    result.extend(key.encrypt(&Nonce::from(nonce), data).map_err(|_| CryptoError::Encryption)?);
+    Ok(result)
 }
 
 pub fn decrypt(encrypted: &[u8], key: &Key) -> Result<Vec<u8>, CryptoError> {
-    if encrypted.len() < OVERHEAD {
-        return Err(CryptoError::Decryption);
-    }
-    let (nonce, ciphertext) = encrypted.split_at(secretbox::NONCEBYTES);
-    let nonce = secretbox::Nonce::from_slice(nonce).ok_or(CryptoError::Decryption)?;
-    secretbox::open(ciphertext, &nonce, key).map_err(|_| CryptoError::Decryption)
+    let (nonce, ciphertext) =
+        encrypted.split_first_chunk::<NONCE_LENGTH>().ok_or(CryptoError::Decryption)?;
+    key.decrypt(&Nonce::from(*nonce), ciphertext).map_err(|_| CryptoError::Decryption)
 }
 
 #[cfg(test)]
@@ -78,7 +82,7 @@ mod tests {
     #[test]
     fn roundtrip_and_tamper_detection() {
         let key = derive_key("hello", &generate_salt().unwrap()).unwrap();
-        let mut encrypted = encrypt(b"secret", &key);
+        let mut encrypted = encrypt(b"secret", &key).unwrap();
         assert_eq!(encrypted.len(), 6 + OVERHEAD);
         assert_eq!(decrypt(&encrypted, &key).unwrap(), b"secret");
 

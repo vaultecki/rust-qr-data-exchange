@@ -30,7 +30,6 @@ ALLOWED = {
 
 # Software by others that is part of a package, in addition to its own license.
 BUNDLED = {
-    "libsodium-sys": "libsodium/LICENSE",
     # Only liblzma is used; the GPL and LGPL files are about other parts of the XZ Utils.
     "liblzma-sys": "xz/COPYING.0BSD",
     "tracing-core": "src/spin/LICENSE",
@@ -38,16 +37,12 @@ BUNDLED = {
     # descriptions by KDE. The one used on Linux, blur.xml, is LGPL-2.1-or-later.
     "wayland-protocols-plasma": "plasma-wayland-protocols/LICENSES/*.txt",
 }
-# Published without their license text, which is the one of another package of the same project...
-SAME_PROJECT = {"com_macros": "com", "com_macros_support": "com"}
-# ...or was copied from their repository.
+# Published without their license text, which was copied from their repository.
 COPIED = {
     name: ROOT / "packaging/licenses" / f"{file}.txt"
     for name, file in {
         "clipboard-win": "clipboard-win",
-        "drm-fourcc": "drm-fourcc",
         "fax": "fax",
-        "fax_derive": "fax",
         "hexf-parse": "hexf-parse",
         "kamadak-exif": "kamadak-exif",
     }.items()
@@ -105,9 +100,8 @@ def license_texts(package: dict, directories: dict[str, Path]) -> list[str]:
     files = [file for file in files if file.is_file()]
     if not files:
         # All iced_* packages come from the repository of iced.
-        project = "iced" if name.startswith("iced_") else SAME_PROJECT.get(name)
-        if project in directories:
-            files = [directories[project] / "LICENSE"]
+        if name.startswith("iced_"):
+            files = [directories["iced"] / "LICENSE"]
         elif name in COPIED:
             files = [COPIED[name]]
         elif "Apache-2.0" in package["license"] and is_allowed(package["license"]):

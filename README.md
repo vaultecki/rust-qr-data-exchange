@@ -37,7 +37,7 @@ This is the Rust version of [PyQrDataExchange](https://github.com/vaultecki/py-q
 
 ## Installation
 
-There are no prebuilt downloads yet. You need a current stable [Rust](https://rustup.rs) and a C
+There are no prebuilt downloads yet. You need [Rust](https://rustup.rs) 1.88 or newer and a C
 compiler. This installs the graphical app and the command line tool:
 
 ```bash

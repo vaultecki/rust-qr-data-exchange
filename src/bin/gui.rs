@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, horizontal_space, image, row, scrollable, text, text_input};
-use iced::{event, window, Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
+use iced::widget::{button, column, container, image, row, scrollable, space, text, text_input};
+use iced::{event, window, Alignment, ContentFit, Element, Font, Length, Size, Subscription, Task, Theme};
 use qr_data_exchange::multi_part::{self, Payload, MAX_QR_TEXT_LENGTH};
 use qr_data_exchange::{collector::Collector, service};
 use rfd::AsyncFileDialog;
@@ -21,10 +21,18 @@ fn main() -> iced::Result {
         .with(tracing_subscriber::fmt::layer())
         .with(Targets::new().with_target("qr_data_exchange", tracing::Level::INFO))
         .init();
-    iced::daemon(App::title, App::update, App::view)
-        .theme(|_, _| Theme::Light)
+    iced::daemon(App::new, App::update, App::view)
+        .title(App::title)
+        .theme(|_: &App, _| Theme::Light)
+        .default_font(Font::with_name("Fira Sans")) // built in, so it looks the same everywhere
         .subscription(App::subscription)
-        .run_with(App::new)
+        .run()
+}
+
+fn window_icon() -> Option<window::Icon> {
+    let icon = ::image::load_from_memory(include_bytes!("../../packaging/icon-256.png")).ok()?.into_rgba8();
+    let (width, height) = icon.dimensions();
+    window::icon::from_rgba(icon.into_raw(), width, height).ok()
 }
 
 /// Windows are always opened in their final size. Resizing them later doesn't work under
@@ -33,7 +41,7 @@ fn window_settings(size: Size) -> window::Settings {
     window::Settings {
         size,
         min_size: Some(MIN_SIZE),
-        icon: window::icon::from_file_data(include_bytes!("../../packaging/icon-256.png"), None).ok(),
+        icon: window_icon(),
         // Wayland has no window icons, the desktop finds it through the .desktop file of this name.
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
@@ -468,7 +476,7 @@ impl App {
             ),
             labeled("", text("...or drag & drop files/folders onto this window").style(text::secondary)),
             row![
-                horizontal_space(),
+                space::horizontal(),
                 button("Generate QR").on_press_maybe(self.when_idle(Message::Generate)),
             ],
         ]
@@ -550,7 +558,7 @@ impl App {
             ),
             labeled("", text("...or drag & drop QR image/text files onto this window").style(text::secondary)),
             row![
-                horizontal_space(),
+                space::horizontal(),
                 button("Decrypt and Extract to Folder").on_press_maybe(ready.then_some(Message::Decrypt)),
             ],
         ]
@@ -717,6 +725,11 @@ mod tests {
         let _ = app.update(Message::WindowClosed(id));
         assert!(app.result_window.is_none() && app.result.is_empty());
         let _ = app.update(Message::SaveCurrent);
+    }
+
+    #[test]
+    fn window_icon_is_readable() {
+        assert!(window_icon().is_some());
     }
 
     #[test]
