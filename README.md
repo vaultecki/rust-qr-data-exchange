@@ -1,115 +1,140 @@
-# QR Data Exchange (Rust)
+<p align="center">
+  <img src="packaging/icon-256.png" width="160" alt="QR Data Exchange logo: a QR code with a padlock in one corner">
+</p>
 
-<img src="packaging/icon-256.png" alt="Logo" width="128">
+# QR Data Exchange
 
-Transfers files via QR codes: the input is bundled into a tar archive, compressed with LZMA,
-encrypted, and encoded as one or more QR codes. Intended for offline transfer where no network
-connection is available or desired.
+[![Rust](https://github.com/vaultecki/rust-qr-data-exchange/actions/workflows/rust.yml/badge.svg?branch=main)](https://github.com/vaultecki/rust-qr-data-exchange/actions/workflows/rust.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-This is the Rust counterpart of
-[py-qr-data-exchange](https://github.com/vaultecki/py-qr-data-exchange). Both tools use the same
-format, limits and safety checks (as of version 0.4.9): QR codes created by one can be read by the
-other. The format has not changed since version 0.3.1.
+**Turn files into encrypted QR codes and back again. No network, no cloud, no account.**
 
-## Features
+Useful for:
 
-- NaCl SecretBox encryption with Argon2i key derivation, independently for every QR code
-- Any number of files and whole directories in one transfer
-- Large payloads are split across as many QR codes as needed, which can be loaded in any order
-- Part number and part count are only visible with the password
-- GUI (iced) and CLI on the same core library
+- moving small files to or from an offline computer
+- printing encrypted backups of keys, configs or notes
+- sharing small files as password-protected images
 
-## Build
+Best for files up to a few dozen KB: each QR code holds about 2 KB of compressed data.
+QR codes are read from image files; there is no built-in camera scanner.
+
+This is the Rust version of [PyQrDataExchange](https://github.com/vaultecki/py-qr-data-exchange).
+**Both are compatible:** QR codes created by one can be read by the other.
+
+## What it looks like
+
+**1. Choose files or a folder and a password**
+
+<img src="docs/images/generate.png" width="560" alt="Generate QR tab with a password and a selected folder">
+
+**2. Save the QR codes, then print or transfer them**
+
+<img src="docs/images/qr-codes.png" width="420" alt="Result window showing the first of three QR codes">
+
+**3. Load the images on the other side and restore the files**
+
+<img src="docs/images/read.png" width="560" alt="Read QR tab with 3 of 3 parts loaded">
+
+## Installation
+
+There are no prebuilt downloads yet. You need a current stable [Rust](https://rustup.rs) and a C
+compiler. This installs the graphical app and the command line tool:
 
 ```bash
-cargo build --release                        # GUI and CLI
-cargo build --release --no-default-features  # CLI only, without the GUI dependencies
+git clone https://github.com/vaultecki/rust-qr-data-exchange
+cd rust-qr-data-exchange
+cargo install --path .
 ```
 
-The binaries are `target/release/qr-data-exchange-gui` and `target/release/qr-data-exchange`.
-A C compiler is required for the bundled libsodium.
-
-## GUI
+Only the command line tool, with far fewer dependencies:
 
 ```bash
-cargo run --release
+cargo install --path . --no-default-features
 ```
 
-**Generate QR**: enter a password twice, select files or a folder (or drop them onto the window), then
-"Generate QR". The QR codes open in their own window, where they can be browsed and saved; "Save All" also writes the QR texts as `.txt`.
+### Menu entry on Linux
 
-**Read QR**: enter the password, then add QR code images, `.txt` files or pasted QR text in any
-order. Once all parts are loaded, "Decrypt and Extract to Folder" restores the files.
-
-Drag & drop is not available in native Wayland windows. Run the GUI through XWayland
-(`WAYLAND_DISPLAY= qr-data-exchange-gui`) if you need it.
-
-On Linux, install the menu entry and icon for the current user (needed for the window icon under
-Wayland; `qr-data-exchange-gui` must be in the `PATH`, e.g. through `cargo install --path .`):
+Adds the app and its icon to the menu of the current user. Under Wayland, the window only has an
+icon with this entry:
 
 ```bash
 install -Dm644 -t ~/.local/share/applications packaging/*.desktop
 install -Dm644 -t ~/.local/share/icons/hicolor/512x512/apps packaging/io.github.*.png
 ```
 
-## CLI
+## Quick start
+
+Graphical app:
 
 ```bash
-# one file; several files and folders; custom name and size per QR code
-qr-data-exchange generate -i file.txt
-qr-data-exchange generate -i a.txt b.pdf folder/ --save-texts
-qr-data-exchange generate -i file.txt -o my_qr.png --max-size 2000
-
-# show the text; decrypt and extract
-qr-data-exchange read -i qr.png --show-text
-qr-data-exchange read -i qr_part*.png -o restored/
-
-# decrypt from text
-qr-data-exchange decrypt -t "BASE64STRING..." -o restored/
-qr-data-exchange decrypt --text-file qr_texts.txt -o restored/
+qr-data-exchange-gui
 ```
 
-The password is requested interactively, twice when generating. For scripts, `--password-file FILE`
-reads it from a UTF-8 text file with a single line, or from standard input for `-`. `-p` also works
-but isn't recommended: the password is visible in the shell history and process list. The extension given to `generate -o` selects the image format
-(PNG, SVG, JPEG, ...).
-
-## Format
-
-```text
-base64(msgpack({
-    's': salt,              # 16 bytes, Argon2i salt of this part
-    'e': SecretBox(         # nonce + ciphertext, key: Argon2i MODERATE
-        msgpack({
-            'v': 1,         # format version
-            'p': part,      # starting at 1
-            't': total,
-            'd': chunk,     # slice of the xz-compressed tar archive
-        })
-    ),
-}))
-```
-
-QR codes from version 0.1.0 of this tool (zstd, single part) cannot be read anymore.
-
-## Limits and checks
-
-- At most 2953 characters per QR code, 10,000 parts, 256 MiB uncompressed content, and 100,000 files
-  and folders. From 50 QR codes on, the GUI asks before generating them and the CLI prints a warning.
-- Only regular files and folders are transferred. Folders that contain symbolic links are refused; a
-  link that is selected itself is followed.
-- Anyone who knows the password can create QR codes, so the content is not trusted either:
-  decompression is limited, and the archive is checked completely before anything is written. Links,
-  special files, absolute paths and `..` are refused.
-
-## Tests
+Command line, asks for the password:
 
 ```bash
-cargo test
+qr-data-exchange generate -i secret.txt -o qrcode.png
+qr-data-exchange read -i qrcode.png -o restored/
 ```
 
-`tests/data` contains QR codes created by past releases of the Python tool.
+Larger content is split into several QR codes. Pass all of them when reading, in any order:
+
+```bash
+qr-data-exchange generate -i notes.txt photo.jpg documents/ -o backup.png
+qr-data-exchange read -i backup_part*.png -o restored/
+```
+
+More in the [usage guide](docs/usage.md).
+
+## Good to know
+
+- **There is no password recovery.** Without the password, the data is lost.
+- **Test printed codes** by reading them back before you rely on them. Full-size codes are dense; see [Printing](docs/usage.md#printing).
+- **Size adds up quickly.** 10 KB of already compressed content need 5 QR codes, 1 MB more than 450. See [Size limits](docs/usage.md#size-limits).
+
+## Security
+
+- Encrypted with NaCl SecretBox (XSalsa20-Poly1305); the key is derived from your password with Argon2i.
+- File names and contents inside the QR codes are only visible with the password. Changed codes are detected.
+- Not hidden: that the data is encrypted, and roughly how large it is.
+- Decrypted content is checked before anything is written. Links and paths outside the output folder are refused.
+
+Use a long passphrase and keep it separate from the QR codes. **This project has not been
+independently audited.** Details are in [How it works](docs/how-it-works.md).
+
+## FAQ
+
+**Do I need an internet connection?** No; everything runs locally.
+
+**Which versions of PyQrDataExchange are compatible?** All from v0.3.1 on. The exception are codes that contain symbolic or hard links, which are refused for security reasons. Limits and checks are the same as in v0.4.9.
+
+**Can I read QR codes from version 0.1.0 of this tool?** No, it used a different format.
+
+**Can I change the password later?** No. Restore the files with the old password, then generate new QR codes.
+
+## Documentation
+
+- [Usage guide](docs/usage.md): graphical app, command line, size limits, printing
+- [How it works](docs/how-it-works.md): data format, design decisions, encryption
+- [Troubleshooting](docs/troubleshooting.md): error messages and what to do
+- [Contributing](CONTRIBUTING.md): tests, project structure
 
 ## License
 
-Apache-2.0
+Copyright 2025 ecki
+SPDX-License-Identifier: Apache-2.0
+
+### Third-party software
+
+The finished programs contain other software under its own licenses, mostly MIT, Apache-2.0, BSD and similar ones. Two are worth mentioning:
+
+- The graphical app contains the font [Fira Sans](https://github.com/bBoxType/FiraSans) under the SIL Open Font License 1.1.
+- The graphical app for Linux contains code generated from a [KDE protocol description](https://invent.kde.org/libraries/plasma-wayland-protocols) (`blur.xml`) under the LGPL 2.1 or later, through the window library [winit](https://github.com/rust-windowing/winit).
+
+If you pass on a compiled program, include all license texts. This collects them for Linux:
+
+```bash
+python3 packaging/collect_licenses.py licenses.txt --filter-platform x86_64-unknown-linux-gnu
+```
+
+For Windows, use `x86_64-pc-windows-msvc`; for the command line tool alone, add `--no-default-features`.

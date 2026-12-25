@@ -20,3 +20,8 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+    # Fails if a dependency has no license text or one that isn't permissive.
+    - name: Check licenses of the dependencies
+      run: |
+        python3 packaging/collect_licenses.py linux.txt --filter-platform x86_64-unknown-linux-gnu
+        python3 packaging/collect_licenses.py windows.txt --filter-platform x86_64-pc-windows-msvc
