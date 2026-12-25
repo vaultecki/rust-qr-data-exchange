@@ -403,9 +403,7 @@ mod tests {
         for damaged in [format!("#{text}"), format!("{text}!"), "A".repeat(MAX_QR_TEXT_LENGTH + 1)] {
             assert!(matches!(unpack_outer(&damaged), Err(QrError::InvalidText(_))));
         }
-        assert!(unpack_outer(&format!(" {}
-{}
-", &text[..50], &text[50..])).is_ok());
+        assert!(unpack_outer(&format!(" {}\r\n{}\n", &text[..50], &text[50..])).is_ok());
     }
 
     #[test]
