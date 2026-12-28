@@ -36,8 +36,8 @@ echo "Graphical app"
 window_is_open() {
     case "$(uname -s)" in
         Linux) xwininfo -root -tree | grep '"QR Data Exchange"' ;;
-        # Other programs may only see the title with a permission, but always the owner.
-        Darwin) ./list-windows | grep '^QR Data Exchange$\|^qr-data-exchange-gui$' ;;
+        # Seeing the titles of other programs takes a permission, but not seeing their owners.
+        Darwin) ./find-window "$gui" ;;
         *) MSYS_NO_PATHCONV=1 tasklist /FI "WINDOWTITLE eq QR Data Exchange" | grep qr-data ;;
     esac
 }
@@ -45,14 +45,25 @@ program=./qr-data-exchange-gui
 if [ "$(uname -s)" = Darwin ]; then
     program="./QR Data Exchange.app/Contents/MacOS/qr-data-exchange-gui"
     codesign --verify --strict "QR Data Exchange.app"
-    cat > list-windows.swift <<'SWIFT'
+    cat > find-window.swift <<'SWIFT'
 import CoreGraphics
-let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-for window in windows where window[kCGWindowLayer as String] as? Int == 0 {
-    print(window[kCGWindowOwnerName as String] as? String ?? "")
+import Foundation
+
+// Succeeds if the process has a normal window on the screen. Lists all windows.
+let pid = Int(CommandLine.arguments[1])!
+var found = false
+let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
+for window in windows {
+    let owner = window[kCGWindowOwnerPID as String] as? Int ?? -1
+    let layer = window[kCGWindowLayer as String] as? Int ?? -1
+    let onScreen = window[kCGWindowIsOnscreen as String] as? Bool ?? false
+    let name = window[kCGWindowOwnerName as String] as? String ?? ""
+    print("\(owner) \(name), layer \(layer), on screen: \(onScreen)")
+    if owner == pid && layer == 0 && onScreen { found = true }
 }
+exit(found ? 0 : 1)
 SWIFT
-    swiftc -o list-windows list-windows.swift
+    swiftc -o find-window find-window.swift
 fi
 "$program" &
 gui=$!
@@ -62,7 +73,7 @@ for second in $(seq 60); do
         echo "The app stopped by itself" >&2
         exit 1
     fi
-    if window_is_open > /dev/null; then
+    if window_is_open > windows.txt; then
         echo "The window opened after $second s"
         # It must also survive drawing its content.
         sleep 3
@@ -70,5 +81,10 @@ for second in $(seq 60); do
         exit 0
     fi
 done
-echo "No window opened" >&2
+echo "No window opened. The app is process $gui, and these windows exist:" >&2
+cat windows.txt >&2
+# Annotations are visible without opening the log.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::error::No window opened by process $gui: $(tr '\n' ';' < windows.txt)"
+fi
 exit 1
